@@ -115,6 +115,32 @@ def is_confident_match(query: str, match, lang: str) -> bool:
     return match.score >= STRONG_SCORE or content_score(query, match.faq, lang) >= MIN_CONTENT_SCORE
 
 
+# --- '장소 이름' 가드 (캠퍼스맵 위치 행, 2026-12-04) ---------------------------------------------------------------
+# 문제: 지도 행 44개는 질문 틀이 모두 같다("○○ 어디예요?|○○ 위치 알려주세요|○○ 어떻게 가요?" / "○○在哪？|○○怎么走？").
+#       그래서 지도에 없는 곳이나 이름 없는 질문도 틀만 겹쳐 0.65 를 넘고, 엉뚱한 장소가 확신 있는 답으로 나왔다.
+#       예: "수영장 어디예요"·"화장실 어디예요"·"停车场在哪" → 화영운동장(37번), "인문관 어디예요" → 문무관(34번),
+#           "어디예요"·"在哪"·"怎么走"·"地图" → 정문(1번).
+#       '애매한 1위' 가드는 2위와 박빙일 때만 핵심 낱말을 보기 때문에, 틀이 조금 더 닮은 행이 1위면 걸리지 않았다.
+# 해결: 지도 행은 질문의 핵심 낱말이 그 장소의 이름·별칭(place_ko·place_zh·태그)과 2글자 이상 겹칠 때만 답한다
+#       (겹침 기준은 missing_key_words 와 같다). 위치·지도 같은 말(_MAP_WORDS)은 장소 이름이 아니므로 빼고 본다.
+#       "设计楼在哪"(设计馆)·"혁신관 어디예요"(혁신융합관)·"중앙도서간 어디예요"(오타) 처럼 이름이 조금 달라도 겹치면 그대로 답한다.
+#       겹치는 낱말이 없으면 답하지 않는다(답 없음 + 후보 제안 / AI 켜짐이면 Tier B). 지도 행이 아닌 FAQ 에는 적용하지 않는다.
+_MAP_WORDS = ("지도", "地图", "위치", "位置")
+
+
+def names_place(query: str, match, lang: str) -> bool:
+    """질문이 이 지도 행의 장소를 가리키는가(이름·별칭이 질문에 통째로 있거나, 핵심 낱말이 이름·별칭과 2글자 이상 겹친다)."""
+    if match.tag_hits:
+        return True
+    names = "|".join(normalize(name) for name in (*match.faq.place_names, *match.faq.tag_list()))
+    for word in key_words(query, lang):
+        for map_word in _MAP_WORDS:
+            word = word.replace(map_word, "")
+        if any(word[i:i + 2] in names for i in range(len(word) - 1)):
+            return True
+    return False
+
+
 def is_answerable(faq) -> bool:
     """답으로 보여줄 수 있는 FAQ 인가. 미작성 초안([작성 필요]/[待填写]·빈 답변)은 답·제안·관련 질문에서 뺀다."""
     return is_filled(faq.answer)
@@ -125,12 +151,15 @@ def pick_match(query: str, top: list, lang: str, threshold: float = DEFAULT_THRE
 
     1위가 임계값 미달·미작성 초안·약한 우연 일치·애매한 1위(is_ambiguous)·박빙 1위(is_near_tie)면 None 이다
     (2위로 내려가지 않는다: 엉뚱한 답보다 '답 없음'이 낫다). top 은 2위까지 있어야 박빙 여부를 볼 수 있다(top_k=3 권장).
+    1위가 캠퍼스맵 위치 행이면 질문이 그 장소를 가리킬 때만 답한다(names_place).
     화면(build_entry)과 evaluate.py 가 같은 판단을 쓴다.
     """
     if not top:
         return None
     best = top[0]
     if best.score < threshold or not is_answerable(best.faq) or not is_confident_match(query, best, lang):
+        return None
+    if best.faq.map_no is not None and not names_place(query, best, lang):
         return None
     if is_ambiguous(query, top, lang) or is_near_tie(top):
         return None

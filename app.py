@@ -12,6 +12,7 @@ from pathlib import Path
 
 import streamlit as st
 
+import campus_map
 import chat_logic
 import i18n
 import linkify
@@ -22,7 +23,7 @@ import retriever
 # 서버를 켜 둔 채 .py 파일이 바뀌면, 이미 import 된 모듈(i18n 등)은 옛 내용 그대로 메모리에 남을 수 있다.
 # 그러면 새 app.py 가 새 문구 키(예: ai_toggle)를 불러도 옛 사전에는 없어서 키 이름이 그대로 화면에 나온다.
 # 스크립트가 다시 실행될 때마다 파일 수정 시각을 확인해, 바뀐 모듈이 있으면 의존 순서대로 다시 불러온다.
-_LOCAL_MODULES = (normalize, linkify, retriever, i18n, llm_answer, chat_logic)  # 의존 순서(앞이 뒤에서 쓰인다)
+_LOCAL_MODULES = (normalize, linkify, campus_map, retriever, i18n, llm_answer, chat_logic)  # 의존 순서(앞이 뒤에서 쓰인다)
 
 
 def _reload_stale_local_modules() -> bool:

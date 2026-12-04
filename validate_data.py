@@ -18,6 +18,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from campus_map import expand_row
 from retriever import DEFAULT_FAQ_PATH, REQUIRED_COLUMNS, is_filled, split_variants
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -48,10 +49,19 @@ def main() -> int:
             errors.append("id 가 비어 있는 행이 있습니다.")
         elif n > 1:
             errors.append(f"id 중복: {faq_id} ({n}회)")
+    map_nos = Counter(no for no in ((r.get("map_no") or "").strip() for r in rows) if no)
+    for no, n in map_nos.items():
+        if n > 1:
+            errors.append(f"지도 번호 중복: {no}번 ({n}회)")
 
     placeholder_ko = placeholder_zh = 0
     for i, row in enumerate(rows, start=2):
         faq_id = (row.get("id") or "").strip() or f"{i}행"
+        try:
+            row = expand_row(row)  # 지도 행의 답변·출처는 campus_map.py 가 만든다
+        except ValueError as exc:
+            errors.append(f"{faq_id}: {exc}")
+            continue
 
         if not (row.get("question_ko") or "").strip() and not (row.get("question_zh") or "").strip():
             errors.append(f"{faq_id}: 질문이 전부 비어 있습니다.")
