@@ -4,10 +4,13 @@
     python selftest.py
 """
 
+import csv
 import re
 import sys
+import tempfile
 from pathlib import Path
 
+from campus_map import MAP_SOURCE, MAP_URL, expand_row, topic_particle
 from chat_logic import detect_intent
 from normalize import detect_lang, normalize
 from retriever import DEFAULT_FAQ_PATH, Faq, Retriever, is_filled, load_faqs
@@ -121,13 +124,10 @@ check("실제 질문(휴학)", detect_intent("휴학 신청은 언제 해요?") 
 check("실제 질문(중국어)", detect_intent("什么时候选课？") is None)
 
 print("[11] 캠퍼스맵 장소 FAQ (F13 + F42 이후, 지도 번호 1~44)")
-MAP_URL = "https://inews.kyungnam.ac.kr/bbs/view.html?idxno=39517"
-map_rows = [f for f in faqs if MAP_URL in f.source and "경남대 캠퍼스맵" in f.answer]  # 지도 위치 행(F13, F42~F84)
+map_rows = [f for f in faqs if f.map_no is not None]  # 지도 위치 행(F13, F42~F84)
 by_no = {}
 for f in map_rows:
-    mm = re.search(r"경남대 캠퍼스맵 (\d+)번", f.answer)
-    if mm:
-        by_no.setdefault(int(mm.group(1)), []).append(f)
+    by_no.setdefault(f.map_no, []).append(f)
 missing_no = sorted(set(range(1, 45)) - set(by_no))
 check("지도 번호 1~44 빠짐없이 있음", not missing_no and set(by_no) == set(range(1, 45)), missing_no)
 check("번호마다 FAQ 정확히 한 행", len(map_rows) == 44 and all(len(v) == 1 for v in by_no.values()), len(map_rows))
@@ -141,8 +141,8 @@ check("지도 행 확인일: 확인된 행은 2026-10-28, F46/F69(待确认)는 
       all((f.checked_at == "") if f.id in UNCONFIRMED_MAP else (f.checked_at == "2026-10-28") for f in map_rows))
 check("F46/F69 외 지도 행 42개가 확인됨(已确认)",
       sum(1 for f in map_rows if f.id not in UNCONFIRMED_MAP and f.checked_at == "2026-10-28") == 42)
-check("중국어 답변의 지도 번호가 한국어와 같음",
-      all(f"地图 {no} 号" in v[0].answer_zh for no, v in by_no.items()))
+check("한국어·중국어 답변에 자기 지도 번호가 들어 있음",
+      all(f"경남대 캠퍼스맵 {no}번" in v[0].answer and f"地图 {no} 号" in v[0].answer_zh for no, v in by_no.items()))
 check("층·호실은 지어내지 않고 안내 문구만 있음",
       all("층·호실" in f.answer and "房间号" in f.answer_zh for f in map_rows))
 check("FAQ id 중복 없음(F42 이후 포함)", len({f.id for f in faqs}) == len(faqs))
@@ -179,7 +179,6 @@ check("지도와 무관한 질문은 여전히 미응답", index.answer("오늘 
 print("[12] Tier B (FAQ 에 없는 질문 → AI 자율 답변). HTTP 는 전부 가짜로 바꿔 끼운다. 실제 호출 없음")
 import ast
 import json
-import tempfile
 
 import llm_answer as la
 from chat_logic import build_entry as _build_entry
@@ -868,6 +867,60 @@ finally:
     import shutil
 
     shutil.rmtree(_tmp, ignore_errors=True)
+
+print("[17] 캠퍼스맵 답변 틀: 문구·링크·출처는 campus_map.py 한 곳에서 만든다")
+URL_LIT = "https://inews.kyungnam.ac.kr/bbs/view.html?idxno=39517"
+check("F13 한국어 답변이 글자까지 그대로",
+      by_id["F13"].answer == "제1공학관은 경남대 캠퍼스맵 11번에 있습니다. (지도에는 건물 내 층·호실 정보가 없으니 구체적인 호실은 "
+      "학과/건물 안내에서 확인하세요.) 캠퍼스맵: " + URL_LIT, by_id["F13"].answer)
+check("F42 중국어 답변이 글자까지 그대로",
+      by_id["F42"].answer_zh == "正门（정문）在庆南大学校园地图 1 号（地图上没有楼内楼层和房间号，具体位置请向系办公室或楼内指引确认）。"
+      "校园地图：" + URL_LIT, by_id["F42"].answer_zh)
+check("지도 행 출처는 모두 같은 한 줄(MAP_SOURCE)",
+      MAP_URL == URL_LIT and MAP_SOURCE == "경남대 2026 캠퍼스맵(월영소식 2026-04-02) " + URL_LIT
+      and all(f.source == MAP_SOURCE for f in map_rows))
+particles = {"정문": "은", "월영지": "는", "조소실A": "는", "조소실B": "는", "서문(IC)": "은", "성훈관(제3공학관)": "은", "산북도로 진입로": "는"}
+check("보조사 은/는: 받침·영문 끝 글자·끝의 괄호 설명",
+      all(topic_particle(k) == v for k, v in particles.items()), {k: topic_particle(k) for k in particles})
+check("보조사가 실제 답변 첫머리에 반영됨",
+      all(any(f.answer.startswith(k + v + " 경남대 캠퍼스맵") for f in map_rows) for k, v in particles.items()))
+with DEFAULT_FAQ_PATH.open(encoding="utf-8-sig", newline="") as fh:
+    raw_rows = list(csv.DictReader(fh))
+raw_map = [r for r in raw_rows if (r.get("map_no") or "").strip()]
+check("faq.csv 지도 행 44개는 번호·이름만 적고 answer·answer_zh·source 는 비어 있다",
+      len(raw_map) == 44 and not any(r["answer"] or r["answer_zh"] or r["source"] for r in raw_map), len(raw_map))
+check("faq.csv 에 손으로 쓴 지도 답변 문구가 남아 있지 않다",
+      not [r["id"] for r in raw_rows if "경남대 캠퍼스맵" in r["answer"] or "庆南大学校园地图" in r["answer_zh"]])
+plain = {"id": "T1", "answer": "답", "answer_zh": "答", "source": "출처"}
+check("expand_row: map_no 가 없는 행은 그대로", expand_row(plain) is plain and expand_row({**plain, "map_no": ""}) == {**plain, "map_no": ""})
+bad_rows = {
+    "손으로 쓴 답변이 남은 지도 행": {"map_no": "1", "place_ko": "정문", "place_zh": "正门", "answer": "정문은 1번"},
+    "이름이 없는 지도 행": {"map_no": "1", "place_ko": "정문", "place_zh": ""},
+    "숫자가 아닌 지도 번호": {"map_no": "1번", "place_ko": "정문", "place_zh": "正门"},
+}
+for name, row in bad_rows.items():
+    try:
+        expand_row(row)
+        ok = False
+    except ValueError:
+        ok = True
+    check("expand_row: " + name + " → ValueError", ok)
+with tempfile.TemporaryDirectory(prefix="faq_map_selftest_") as tmp_dir:
+    old_csv = Path(tmp_dir) / "old.csv"
+    old_csv.write_text("id,question_ko,question_zh,answer,answer_zh,source,checked_at,category,tags\n"
+                       "T1,질문,问题,답,答,출처,2026-10-25,생활,태그\n", encoding="utf-8")
+    old = load_faqs(old_csv)
+    check("지도 열(map_no·place_ko·place_zh)이 없는 옛 형식 faq.csv 도 그대로 읽는다",
+          len(old) == 1 and old[0].answer == "답" and old[0].map_no is None)
+    bad_csv = Path(tmp_dir) / "bad.csv"
+    bad_csv.write_text("id,question_ko,question_zh,answer,answer_zh,source,checked_at,category,tags,map_no,place_ko,place_zh\n"
+                       "T1,질문,问题,손으로 쓴 답,,,,생활,태그,1,정문,正门\n", encoding="utf-8")
+    try:
+        load_faqs(bad_csv)
+        msg = ""
+    except ValueError as exc:
+        msg = str(exc)
+    check("load_faqs: 잘못된 지도 행은 행 번호·id 와 함께 알려 준다", "2행(T1)" in msg and "answer" in msg, msg)
 
 print()
 if FAILS:

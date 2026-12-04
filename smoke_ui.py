@@ -13,6 +13,8 @@ os.environ["FAQ_DEBUG"] = "1"
 
 from streamlit.testing.v1 import AppTest
 
+from campus_map import MAP_URL
+
 FAILS = []
 
 
@@ -107,7 +109,6 @@ check("한국어 원문 폴백 표시는 없음", "韩语原文" not in text, te
 
 
 print("[6] 캠퍼스맵 장소 질문 (중국어 화면 → 한국어 화면)")
-MAP_URL = "https://inews.kyungnam.ac.kr/bbs/view.html?idxno=39517"
 at.chat_input[0].set_value("法政馆在哪").run()
 check("예외 없음", not at.exception, at.exception)
 text = all_text(at)

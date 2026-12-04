@@ -16,6 +16,7 @@ from pathlib import Path
 
 import difflib
 
+from campus_map import expand_row
 from normalize import detect_lang, normalize, split_variants
 
 DEFAULT_THRESHOLD = 0.4
@@ -50,6 +51,7 @@ class Faq:
     category: str = ""
     answer_zh: str = ""
     tags: str = ""
+    map_no: int | None = None  # 캠퍼스맵 위치 행이면 지도 번호(답변 문구는 campus_map.py 가 만든다)
 
     def variants(self, lang: str) -> list[str]:
         value = self.question_ko if lang == "ko" else self.question_zh
@@ -93,6 +95,10 @@ def load_faqs(path: Path | str = DEFAULT_FAQ_PATH) -> list[Faq]:
             faq_id = (row.get("id") or "").strip()
             if not faq_id:
                 raise ValueError(f"faq.csv {lineno}행: id 가 비어 있습니다.")
+            try:
+                row = expand_row(row)
+            except ValueError as exc:
+                raise ValueError(f"faq.csv {lineno}행({faq_id}): {exc}") from exc
 
             faq = Faq(
                 id=faq_id,
@@ -104,6 +110,7 @@ def load_faqs(path: Path | str = DEFAULT_FAQ_PATH) -> list[Faq]:
                 category=(row.get("category") or "").strip(),
                 answer_zh=(row.get("answer_zh") or "").strip(),
                 tags=(row.get("tags") or "").strip(),
+                map_no=int(row["map_no"]) if (row.get("map_no") or "").strip() else None,
             )
             if not faq.question_ko and not faq.question_zh:
                 raise ValueError(f"faq.csv {lineno}행({faq_id}): 질문이 비어 있습니다.")
