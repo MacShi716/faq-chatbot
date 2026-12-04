@@ -10,8 +10,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from campus_map import MAP_SOURCE, MAP_URL, expand_row, topic_particle
-from chat_logic import detect_intent
+from campus_map import MAP_SOURCE, MAP_URL, expand_row, place_names, topic_particle
+from chat_logic import build_entry as build_faq_entry
+from chat_logic import detect_intent, names_place, pick_match
 from normalize import detect_lang, normalize
 from retriever import DEFAULT_FAQ_PATH, Faq, Retriever, is_filled, load_faqs
 
@@ -921,6 +922,70 @@ with tempfile.TemporaryDirectory(prefix="faq_map_selftest_") as tmp_dir:
     except ValueError as exc:
         msg = str(exc)
     check("load_faqs: 잘못된 지도 행은 행 번호·id 와 함께 알려 준다", "2행(T1)" in msg and "answer" in msg, msg)
+
+print("[18] 장소 이름 가드: 지도 행은 질문이 그 장소를 가리킬 때만 답한다")
+
+
+def map_pick(q):
+    """화면과 같은 판단(pick_match)으로 고른 FAQ id. 답 없음이면 None."""
+    lg = detect_lang(q)
+    m = pick_match(q, index.search(q, lang=lg, top_k=3), lg)
+    return m.faq.id if m else None
+
+
+check("place_names: 괄호·쉼표에서 나눈 공식 이름",
+      place_names({"place_ko": "성훈관(제3공학관)", "place_zh": "成训馆（第三工学馆，성훈관）"}) == ("성훈관", "제3공학관", "成训馆", "第三工学馆")
+      and place_names({"place_ko": "", "place_zh": ""}) == ())
+check("지도 행만 공식 이름을 갖는다", all(bool(f.place_names) == (f.map_no is not None) for f in faqs)
+      and by_id["F42"].place_names == ("정문", "正门") and by_id["F77"].place_names == ("화영운동장", "运动场", "操场"))
+# 예전에는 질문 틀("○○ 어디예요" / "○○在哪")만 겹쳐 엉뚱한 장소가 답으로 나왔다(괄호 안이 예전 답).
+not_on_map = [
+    "수영장 어디예요", "화장실 어디예요", "停车场在哪",                # → 화영운동장(37)
+    "教室在哪",                                                      # → 교육관(20)
+    "인문관 어디예요", "人文馆在哪",                                 # → 문무관(34)
+    "자연관 어디예요",                                               # → 디자인관(36)
+    "广场在哪",                                                      # → 화영운동장(37)
+    "生活馆在哪",                                                    # → 본관(8)
+    "공대 어디예요", "미대 어디예요", "사범대 어디예요",             # → 대운동장(9)
+    "西门地图",                                                      # → 정문(1)
+]
+wrong = {q: map_pick(q) for q in not_on_map if map_pick(q) is not None}
+check("이름이 겹치지 않는 장소를 묻는 질문은 엉뚱한 지도 행으로 답하지 않는다", not wrong, wrong)
+no_name = ["어디예요", "위치 알려주세요", "어떻게 가요", "在哪", "怎么走", "지도", "地图", "位置", "학교 지도", "건물", "건물 위치", "楼"]
+wrong = {q: map_pick(q) for q in no_name if map_pick(q) is not None}
+check("장소 이름이 없는 질문은 정문(1번)·제1공학관(11번) 같은 아무 장소로 답하지 않는다", not wrong, wrong)
+for q in ("수영장 어디예요", "停车场在哪", "어디예요"):
+    e = build_faq_entry(q, hist(q), index, ai_enabled=False)
+    check(f"화면: {q!r} 는 답 없음(지도 답변 아님)", e["kind"] == "none" and "faq" not in e, e.get("kind"))
+lost = [(q, no, map_pick(q)) for q, no in place_cases if map_pick(q) != by_no[no][0].id]
+check("[11] 의 장소 질문은 화면 판단(pick_match)으로도 모두 같은 지도 행으로 답한다", not lost, lost)
+near_names = [("도서관 어디예요", 22), ("图书馆在哪", 22), ("운동장 어디예요", 9), ("게시판 어디예요", 2), ("광장 어디예요", 6),
+              ("어학관 어디예요", 7), ("교육원 어디예요", 42), ("진입로 어디예요", 27), ("상황실 어디예요", 3), ("布告栏在哪", 2),
+              ("본관이 어디에 있나요", 8), ("体育馆怎么去", 30), ("학교 정문 어디예요", 1),
+              ("设计楼在哪", 36), ("法政楼在哪", 23), ("创新馆在哪", 14), ("혁신관 어디예요", 14), ("保安室在哪", 3), ("경비실 어디예요", 3),
+              ("미래관 어디예요", 29), ("공학1관 어디예요", 11), ("중앙도서간 어디예요", 22)]
+lost = [(q, no, map_pick(q)) for q, no in near_names if map_pick(q) != by_no[no][0].id]
+check("줄여 부른 이름·조금 다른 이름·오타(도서관, 设计楼, 혁신관, 중앙도서간…)는 그대로 답한다", not lost, lost)
+lost = []
+for f in map_rows:
+    for q in [f"{f.place_names[0]} 어디예요", f"{f.place_names[0]} 위치", f"{f.place_names[0]} 지도"] + [f"{t}在哪" for t in f.tag_list()[:2]]:
+        if map_pick(q) is None:
+            lost.append((f.id, q))
+check("지도 행 44개: 이름 + '어디예요·위치·지도·在哪' 질문이 답 없음으로 떨어지지 않는다", not lost, lost[:5])
+check("가드는 지도 행에만 적용된다(다른 FAQ 는 태그·이름 없이도 답한다)",
+      map_pick("休学怎么办") == "F01" and map_pick("유학생서비스센터 어디") == "F85" and map_pick("국제처 어디예요") == "F86")
+top_pool = index.search("수영장 어디예요", lang="ko", top_k=3)
+check("names_place: 이름과 겹치는 낱말이 없으면 False, 태그가 통째로 들어 있거나 이름과 2글자 이상 겹치면 True",
+      top_pool[0].faq.map_no is not None and not names_place("수영장 어디예요", top_pool[0], "ko")
+      and names_place("도서관 어디예요", index.search("도서관 어디예요", lang="ko", top_k=1)[0], "ko")
+      and names_place("设计楼在哪", index.search("设计楼在哪", lang="zh", top_k=1)[0], "zh")
+      and names_place("操场在哪", index.search("操场在哪", lang="zh", top_k=1)[0], "zh"))
+top_pool = index.search("地图", lang="zh", top_k=3)
+check("names_place: '地图'·'위치' 는 장소 이름으로 치지 않는다(태그 '正门地图' 과 겹쳐도 False)",
+      top_pool[0].faq.map_no is not None and any("地图" in t for t in top_pool[0].faq.tag_list())
+      and not names_place("地图", top_pool[0], "zh"))
+check("F13 태그: 범용어(건물·楼)가 없고 제2~5공학관과 같은 별칭(1공학관·공학1관·第1工学馆)이 있다",
+      not {"건물", "楼"} & set(by_id["F13"].tag_list()) and {"1공학관", "공학1관", "第1工学馆"} <= set(by_id["F13"].tag_list()), by_id["F13"].tags)
 
 print()
 if FAILS:

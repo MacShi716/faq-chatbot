@@ -120,6 +120,13 @@ check("예외 없음", not at.exception, at.exception)
 text = all_text(at)
 check("한국어: 지도 번호와 링크", "캠퍼스맵 11번" in text and MAP_URL in text, text[-300:])
 check("언어 전환 후 이전 답변도 한국어로 다시 표시", "캠퍼스맵 23번" in text, text[-300:])
+at6 = AppTest.from_file("app.py", default_timeout=60)
+at6.run()
+at6.chat_input[0].set_value("수영장 어디예요").run()
+check("예외 없음: 수영장 어디예요", not at6.exception, at6.exception)
+text = all_text(at6)
+check("지도에 없는 곳(수영장)은 다른 장소의 지도 번호로 답하지 않는다(답 없음 안내)",
+      "캠퍼스맵 37번" not in text and MAP_URL not in text and "답변을 찾지 못했습니다" in text, text[-300:])
 
 print("[7] checked_at 비어 있으면 미확인 배지, 확인된 행은 배지 없음 (새 화면)")
 UNV = "미확인 답변"

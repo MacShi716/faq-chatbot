@@ -23,6 +23,7 @@ MAP_COLUMNS = ("map_no", "place_ko", "place_zh")
 _GENERATED_COLUMNS = ("answer", "answer_zh", "source")
 
 _TRAILING_PAREN = re.compile(r"\([^()]*\)$")
+_NAME_SPLIT = re.compile(r"[()（），,]")
 # 한글이 아닌 끝 글자 중 받침 소리로 끝나는 것: L·M·N·R(엘·엠·엔·알), 0·1·3·6·7·8(영·일·삼·육·칠·팔)
 _CONSONANT_ENDINGS = frozenset("LMNRlmnr013678")
 
@@ -41,6 +42,20 @@ def answer_ko(no: int, place: str) -> str:
 
 def answer_zh(no: int, place: str) -> str:
     return ANSWER_ZH.format(place=place, no=no, url=MAP_URL)
+
+
+def place_names(row: dict) -> tuple[str, ...]:
+    """지도 행의 공식 이름들: place_ko·place_zh 를 괄호·쉼표에서 나눈 것.
+
+    예: "성훈관(제3공학관)" + "成训馆（第三工学馆，성훈관）" → ("성훈관", "제3공학관", "成训馆", "第三工学馆").
+    """
+    names: list[str] = []
+    for col in ("place_ko", "place_zh"):
+        for name in _NAME_SPLIT.split(row.get(col) or ""):
+            name = name.strip()
+            if name and name not in names:
+                names.append(name)
+    return tuple(names)
 
 
 def expand_row(row: dict) -> dict:

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import difflib
 
-from campus_map import expand_row
+from campus_map import expand_row, place_names
 from normalize import detect_lang, normalize, split_variants
 
 DEFAULT_THRESHOLD = 0.4
@@ -52,6 +52,7 @@ class Faq:
     answer_zh: str = ""
     tags: str = ""
     map_no: int | None = None  # 캠퍼스맵 위치 행이면 지도 번호(답변 문구는 campus_map.py 가 만든다)
+    place_names: tuple[str, ...] = ()  # 지도 행의 공식 이름(place_ko·place_zh). 장소 이름 가드(chat_logic.names_place)가 쓴다
 
     def variants(self, lang: str) -> list[str]:
         value = self.question_ko if lang == "ko" else self.question_zh
@@ -111,6 +112,7 @@ def load_faqs(path: Path | str = DEFAULT_FAQ_PATH) -> list[Faq]:
                 answer_zh=(row.get("answer_zh") or "").strip(),
                 tags=(row.get("tags") or "").strip(),
                 map_no=int(row["map_no"]) if (row.get("map_no") or "").strip() else None,
+                place_names=place_names(row),
             )
             if not faq.question_ko and not faq.question_zh:
                 raise ValueError(f"faq.csv {lineno}행({faq_id}): 질문이 비어 있습니다.")
